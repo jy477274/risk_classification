@@ -114,8 +114,8 @@ class HybridPolicyRetriever:
         return [(chunk_map[cid], score) for cid, score in ranked]
 
     def search_reranked(self, query: str, recall_k: int = 10, 
-                        final_top_k: int = 3, score_threshold: float = -4.0,
-                        min_fallback_threshold: float = -7.0) -> list[tuple[PolicyChunk, float]]:
+                        final_top_k: int = 3, score_threshold: float = -6.5,
+                        min_fallback_threshold: float = -7.2) -> list[tuple[PolicyChunk, float]]:
         #Stage 2 cross-encoder reranking over stage 1 top-20 hybrid candidates
         candidates = self.search_hybrid_rrf(query, top_k=recall_k, candidate_pool=recall_k)
         if not candidates:
