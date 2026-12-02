@@ -1,4 +1,5 @@
 import re
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -6,7 +7,7 @@ import faiss
 import numpy as np
 
 from rank_bm25 import BM25Okapi
-from sentence_transformers import SentenceTransformer
+from sentence_transformers import CrossEncoder, SentenceTransformer
 
 @dataclass
 class PolicyChunk:
@@ -58,9 +59,14 @@ def tokenize_for_bm25(text: str) -> list[str]:
     return re.findall(r"[a-z0-9]+(?:-[a-z0-9]+)*", text.lower())
 
 class HybridPolicyRetriever:
-    def __init__(self, chunks: list[PolicyChunk], model_name: str = "BAAI/bge-small-en-v1.5") -> None:
+    def __init__(
+            self, chunks: list[PolicyChunk], 
+            embed_model_name: str = "BAAI/bge-small-en-v1.5",
+            rerank_model_name: str = "cross-encoder/ms-marco-MiniLM-L-6-v2", 
+            ) -> None:
         self.chunks = chunks
-        self.embed_model = SentenceTransformer(model_name)
+        self.embed_model = SentenceTransformer(embed_model_name)
+        self.reranker = CrossEncoder(rerank_model_name)
 
         #1. Sparse BM25 Index
         tokenized_corpus = [tokenize_for_bm25(c.text) for c in chunks]
@@ -107,6 +113,31 @@ class HybridPolicyRetriever:
         ranked = sorted(rrf_scores.items(), key=lambda x: x[1], reverse=True)[:top_k]
         return [(chunk_map[cid], score) for cid, score in ranked]
 
+    def search_reranked(self, query: str, recall_k: int = 10, 
+                        final_top_k: int = 3, score_threshold: float = -4.0,
+                        min_fallback_threshold: float = -7.0) -> list[tuple[PolicyChunk, float]]:
+        #Stage 2 cross-encoder reranking over stage 1 top-20 hybrid candidates
+        candidates = self.search_hybrid_rrf(query, top_k=recall_k, candidate_pool=recall_k)
+        if not candidates:
+            return []
+
+        pairs = [(query, chunk.text) for chunk, _ in candidates]
+        ce_scores = self.reranker.predict(pairs)
+
+        reranked = sorted(
+            zip([c for c, _ in candidates], [float(s) for s in ce_scores]),
+            key=lambda x: x[1],
+            reverse=True
+        )
+
+        #keep chunks above the primary relevance cutoff
+        filtered = [(chunk, score) for chunk, score in reranked if score >= score_threshold][:final_top_k]
+
+        #Fallback if nothing clears primary cutoff
+        if not filtered and reranked and reranked[0][1] >= min_fallback_threshold:
+            filtered = [reranked[0]]
+        return filtered
+
 #test retrieval with some queries
 if __name__ == "__main__":
     chunks = load_and_chunk_policies("fintech_hybrid_rag_agent/policies")
@@ -118,12 +149,26 @@ if __name__ == "__main__":
         #1. Test exact policy code + threshold lookup (BM25 Good)
         "What are the restrictions for MCC 6051 and when is POL-ATO-204 cooldown shortened?",
         #2. Pure semantic paraphrase without policy codes (Dense good)
-        "A user just turned off two-factor authentication from a brand-new phone and wants to cash out immediately."
+        "A user just turned off two-factor authentication from a brand-new phone and wants to cash out immediately.",
+        #3. cross-policy edge case: Tier 1 KYC limit + ACH return + rapid crypto pass-through
+        "A 30-day-old Tier-1 account had an ACH deposit bounce for insufficient funds after buying crypto within 15 minutes.",
+        #4. Test query with no relevant documents
+        "What is the company reimbursement policy for business travel meals and flights?",
     ]
 
     for q in test_queries:
         print("=" * 80)
         print(f"QUERY: {q}")
-        print("- Dense Top 3:", [(c.policy_code, round(s, 3)) for c, s in retriever.search_dense(q, top_k=3)])
-        print("- BM25 Top 3:", [(c.policy_code, round(s, 3)) for c, s in retriever.search_bm25(q, top_k=3)])
-        print("- RRF Top 3:", [(c.policy_code, round(s, 4)) for c, s in retriever.search_hybrid_rrf(q, top_k=3)])
+
+        #test time difference between hybrid search and hybrid + reranking
+        t0 = time.perf_counter()
+        rrf_top3 = retriever.search_hybrid_rrf(q, top_k=3, candidate_pool=20)
+        t_rrf = (time.perf_counter() - t0) * 1000
+
+        t1 = time.perf_counter()
+        ce_top3 = retriever.search_reranked(q, recall_k=8, final_top_k=3)
+        t_ce = (time.perf_counter() - t1) * 1000
+
+
+        print(f"- Stage 1 RRF Top 3 ({t_rrf:.1f} ms): {[(c.policy_code, round(s, 4)) for c, s in rrf_top3]}")
+        print(f"- Stage 2 CE  Top 3 ({t_ce:.1f} ms): {[(c.policy_code, round(s, 3)) for c, s in ce_top3]}")
