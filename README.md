@@ -25,8 +25,9 @@ flowchart LR
         H -.->|Disagreement Logs| I[(Structured JSON Logs)]
         G & H -->|Scraped via Sidecar| J[Prometheus /metrics<br/>Latency & Score Drift]
     end
+```
 
-#Fintech Hyrbid RAG Compliance Agent
+# Fintech Hybrid RAG Compliance Agent
 
 ## RAG Retrieval Quality & Latency Benchmarks
 
