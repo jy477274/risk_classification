@@ -180,7 +180,7 @@ def build_policy_triage_graph(retriever: CachedHybridPolicyRetriever):
         },
     )
     workflow.add_edge("finalize_auto", END)
-    workflow.add_edge("escalate_auto", END)
+    workflow.add_edge("escalate_human", END)
 
     return workflow.compile()
 
